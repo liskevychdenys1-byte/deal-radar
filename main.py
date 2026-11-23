@@ -9,20 +9,18 @@ products = [
     Product("Python Cookbook", 20, "Amazon", old_price=35),
 ]
 
-# Дешеві книжки до £15
+
 cheap_books = [
     product for product in products
     if product.is_cheap(15)
     and product.currency == "£"
 ]
 
-# Товари зі знижкою від 50%
+
 deals = [
     product for product in products
     if product.is_deal()
 ]
-
-print("=== CHEAP BOOKS ===")
 
 for product in cheap_books:
     print(product)

@@ -1,78 +1,93 @@
-import time
 
+import logging
 import requests
 from bs4 import BeautifulSoup
 
-from scrape_product import Product
-
-# Деякі API вимагають, щоб клієнт «представився» (замініть nick на свій нік GitHub)
-HEADERS = {"User-Agent": "DealRadar/1.0 (https://github.com/hmmmarta)"}
-RATINGS = {"One": 1, "Two": 2, "Three": 3, "Four": 4, "Five": 5}
+logger = logging.getLogger(__name__)
 
 
-class BaseScraper:
-    name = "base"
+def parse_page(html):
+    if not html or not isinstance(html, str):
+        raise ValueError("HTML-код сторінки не може бути порожнім")
 
-    def __init__(self, delay=0.5):
-        self.delay = delay
+    return BeautifulSoup(html, "html.parser")
 
-    def get(self, url, **params):
-        """Безпечний запит: повертає відповідь або None, якщо щось пішло не так."""
+
+def parse_deals(html):
+    soup = parse_page(html)
+    deals = []
+
+    products = soup.select(".product")
+
+    for product in products:
         try:
-            response = requests.get(url, headers=HEADERS, params=params, timeout=10)
-            response.raise_for_status()
-        except requests.RequestException as error:
-            print(f"[{self.name}] помилка запиту: {error}")
-            return None
-        response.encoding = "utf-8"
-        time.sleep(self.delay)  # ввічлива пауза
-        return response
+            name_element = product.select_one(".product-title")
+            price_element = product.select_one(".price")
+            old_price_element = product.select_one(".old-price")
 
-    def fetch(self):
-        raise NotImplementedError("Кожен збирач має свій метод fetch()")
+            if not name_element or not price_element:
+                logger.warning("Пропущено товар без назви або ціни")
+                continue
 
-class BooksScraper(BaseScraper):
-    name = "books"
-    PAGE_URL = "https://books.toscrape.com/catalogue/page-{}.html"
+            name = name_element.get_text(strip=True)
+            price_text = price_element.get_text(strip=True)
+            old_price_text = (
+                old_price_element.get_text(strip=True)
+                if old_price_element else None
+            )
 
-    def __init__(self, pages=5, delay=0.5):
-        super().__init__(delay)
-        self.pages = pages
+            price = float(
+                price_text.replace("₴", "")
+                .replace("грн", "")
+                .replace(" ", "")
+                .replace(",", ".")
+            )
 
-    def fetch(self):
-        products = []
-        for page in range(1, self.pages + 1):
-            response = self.get(self.PAGE_URL.format(page))
-            if response is None:
-                break
-            soup = BeautifulSoup(response.text, "html.parser")
-            for card in soup.select("article.product_pod"):
-                price = float(card.select_one("p.price_color").get_text().strip().replace("£", ""))
-                rating = RATINGS[card.select_one("p.star-rating")["class"][1]]
-                products.append(Product(card.h3.a["title"], price, self.name, rating=rating, currency="£"))
-        return products
+            old_price = None
+            if old_price_text:
+                old_price = float(
+                    old_price_text.replace("₴", "")
+                    .replace("грн", "")
+                    .replace(" ", "")
+                    .replace(",", ".")
+                )
+
+            deal = {
+                "name": name,
+                "price": price,
+                "old_price": old_price
+            }
+
+            deals.append(deal)
+
+        except (ValueError, TypeError) as error:
+            logger.warning("Не вдалося обробити товар: %s", error)
+
+    logger.info("Знайдено товарів: %d", len(deals))
+    return deals
 
 
-class DealsScraper(BaseScraper):
-    name = "deals"
-    API_URL = "https://www.cheapshark.com/api/1.0/deals"
+def scrape_page(url):
+    try:
+        response = requests.get(
+            url,
+            timeout=10,
+            headers={"User-Agent": "Mozilla/5.0"}
+        )
+        response.raise_for_status()
 
-    def __init__(self, limit=20, delay=0.5):
-        super().__init__(delay)
-        self.limit = limit
+        logger.info("Сторінку успішно завантажено: %s", url)
+        return response.text
 
-    def fetch(self):
-        response = self.get(self.API_URL, storeID=1, pageSize=self.limit)
-        if response is None:
-            return []
-        products = []
-        for deal in response.json():
-            percent = float(deal.get("steamRatingPercent") or 0)
-            products.append(Product(
-                deal["title"],
-                float(deal["salePrice"]),
-                self.name,
-                rating=round(percent / 20, 1),
-                old_price=float(deal["normalPrice"]),
-            ))
-        return products
+    except requests.RequestException as error:
+        logger.error("Помилка завантаження %s: %s", url, error)
+        return None
+
+
+def scrape_deals(url):
+    html = scrape_page(url)
+
+    if html is None:
+        return []
+
+    return parse_deals(html)
